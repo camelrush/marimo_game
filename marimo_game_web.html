@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>まりもアクション！</title>
+<style>
+  body { margin:0; background:#111; display:flex; flex-direction:column; align-items:center; justify-content:center; height:100vh; }
+  canvas { display:block; }
+  #msg { color:#aaa; font-family:sans-serif; font-size:14px; margin-top:10px; }
+</style>
+</head>
+<body>
+<canvas id="c" width="640" height="360"></canvas>
+<div id="msg">A / D で移動 &nbsp;|&nbsp; W またはスペースでジャンプ &nbsp;|&nbsp; R でリスタート &nbsp;|&nbsp; 敵を踏むと +100点！</div>
+<script>
+const W = 640, H = 360;
+const GY = 0.6, JUMP = -13, SPEED = 4;
+const GROUND = H - 60, GOAL_X = 1800;
+const ENEMY_W = 28, ENEMY_H = 28;
+const EGY = GROUND + 40 - ENEMY_H;
+
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+const keys = {};
+
+let px, py, vy, onGround, cameraX, score, state;
+let groundSegs, blocks, enemies;
+
+// ===== ランダムマップ生成 =====
+function generateMap() {
+  const segs = [[0, 220]];
+  const blks = [];
+  let x = 220;
+  while (x < GOAL_X - 200) {
+    const gap  = 70 + Math.floor(Math.random() * 41);
+    x += gap;
+    const segW = 130 + Math.floor(Math.random() * 131);
+    segs.push([x, segW]);
+    const n = 1 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < n; i++) {
+      const bx = x - gap + Math.floor(Math.random() * (gap + segW - 90));
+      const by = GROUND - 70 - Math.floor(Math.random() * 71);
+      const bw = 70 + Math.floor(Math.random() * 41);
+      blks.push([bx, by, bw, 20]);
+    }
+    x += segW;
+  }
+  segs.push([GOAL_X - 120, 220]);
+  return { segs, blks };
+}
+
+// ===== 敵をランダム配置 =====
+function generateEnemies(segs) {
+  const list = [];
+  for (const [gx, gw] of segs.slice(1)) {
+    if (gw > 100 && Math.random() < 0.7) {
+      const ex = gx + 10 + Math.floor(Math.random() * (gw - ENEMY_W - 20));
+      list.push({ type:1, x:ex, y:EGY, vx:-2,
+        xMin: gx+5, xMax: gx+gw-ENEMY_W-5, alive:true });
+    }
+  }
+  const used = [];
+  const n = 3 + Math.floor(Math.random() * 3);
+  for (let i = 0; i < n; i++) {
+    for (let t = 0; t < 10; t++) {
+      const bx = 300 + Math.floor(Math.random() * (GOAL_X - 600));
+      if (used.every(u => Math.abs(bx - u) > 150)) {
+        used.push(bx);
+        const yb = 130 + Math.floor(Math.random() * 81);
+        list.push({ type:2, x:bx, y:yb, yBase:yb,
+          phase: Math.random() * Math.PI * 2,
+          vx: Math.random() < 0.5 ? -2 : 2,
+          xMin: bx-120, xMax: bx+120, alive:true });
+        break;
+      }
+    }
+  }
+  return list;
+}
+
+function onSeg(px) {
+  const left = px + 8, right = px + 24;
+  return groundSegs.some(([gx, gw]) => gx < right && gx + gw > left);
+}
+
+function reset() {
+  px = 80; py = GROUND; vy = 0;
+  onGround = true; cameraX = 0; score = 0; state = "play";
+  const map = generateMap();
+  groundSegs = map.segs;
+  blocks = map.blks;
+  enemies = generateEnemies(groundSegs);
+}
+
+document.addEventListener("keydown", e => {
+  keys[e.code] = true;
+  if ((e.code === "Space" || e.code === "KeyW") && state === "play" && onGround) {
+    vy = JUMP; onGround = false;
+  }
+  if (e.code === "KeyR" && (state === "over" || state === "clear")) reset();
+  if (e.code === "Space") e.preventDefault();
+});
+document.addEventListener("keyup", e => { keys[e.code] = false; });
+canvas.addEventListener("touchstart", () => {
+  if (state === "play" && onGround) { vy = JUMP; onGround = false; }
+  else if (state !== "play") reset();
+});
+canvas.addEventListener("touchmove", e => e.preventDefault(), { passive:false });
+
+function rectsOverlap(ax,ay,aw,ah,bx,by,bw,bh) {
+  return ax+aw>bx && ax<bx+bw && ay+ah>by && ay<by+bh;
+}
+
+function update() {
+  if (state !== "play") return;
+  let vx = 0;
+  if (keys["KeyA"]) vx = -SPEED;
+  if (keys["KeyD"]) vx =  SPEED;
+
+  vy += GY; px += vx; py += vy;
+  if (px < 0) px = 0;
+
+  onGround = false;
+  if (py >= GROUND && onSeg(px)) { py = GROUND; vy = 0; onGround = true; }
+
+  for (const [bx,by,bw,bh] of blocks) {
+    if (rectsOverlap(px,py,32,40,bx,by,bw,bh) && py+40-vy<=by+1 && vy>=0) {
+      py = by-40; vy = 0; onGround = true;
+    }
+  }
+
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    e.x += e.vx;
+    if (e.x <= e.xMin) { e.x = e.xMin; e.vx *= -1; }
+    if (e.x >= e.xMax) { e.x = e.xMax; e.vx *= -1; }
+    if (e.type === 2) { e.phase += 0.06; e.y = e.yBase + Math.sin(e.phase) * 30; }
+  }
+
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    if (rectsOverlap(px,py,32,40,e.x,e.y,ENEMY_W,ENEMY_H)) {
+      if (vy > 0 && py+40-vy <= e.y+4) { e.alive=false; vy=-8; score+=100; }
+      else state = "over";
+    }
+  }
+
+  cameraX = Math.max(0, px - W/3);
+  score   = Math.max(score, Math.floor(px/10));
+  if (py > H+100) state = "over";
+  if (px >= GOAL_X) state = "clear";
+}
+
+function drawCloud(cx,cy) {
+  ctx.fillStyle="#fff";
+  ctx.beginPath(); ctx.ellipse(cx,   cy,   45,18,0,0,Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(cx+25,cy-14,30,18,0,0,Math.PI*2); ctx.fill();
+}
+
+function draw() {
+  ctx.fillStyle="#87ceeb"; ctx.fillRect(0,0,W,H);
+
+  for (let i=0;i<5;i++) {
+    const cx=((i*220-Math.floor(cameraX/3))%(W+120)+W+120)%(W+120)-60;
+    drawCloud(cx+45,65);
+  }
+
+  for (const [gx,gw] of groundSegs) {
+    const sx=gx-cameraX;
+    ctx.fillStyle="#654321"; ctx.fillRect(sx,GROUND+48,gw,60);
+    ctx.fillStyle="#559632"; ctx.fillRect(sx,GROUND+40,gw,12);
+  }
+
+  for (const [bx,by,bw,bh] of blocks) {
+    const sx=bx-cameraX;
+    ctx.fillStyle="#a06432"; ctx.fillRect(sx,by,bw,bh);
+    ctx.fillStyle="#559632"; ctx.fillRect(sx,by,bw,6);
+    ctx.fillStyle="#c89650"; ctx.fillRect(sx,by,3,bh);
+    ctx.fillStyle="#6e3c14"; ctx.fillRect(sx+bw-3,by,3,bh);
+  }
+
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    const ex=Math.round(e.x)-cameraX, ey=Math.round(e.y);
+    if (e.type===1) {
+      ctx.fillStyle="#b428b4"; ctx.fillRect(ex,ey+14,ENEMY_W,14);
+      ctx.fillStyle="#dc50dc"; ctx.beginPath(); ctx.arc(ex+14,ey+10,14,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle="#fff";
+      ctx.beginPath(); ctx.arc(ex+10,ey+7,3,0,Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(ex+18,ey+7,3,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle="#000";
+      ctx.beginPath(); ctx.arc(ex+11,ey+7,1.5,0,Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(ex+19,ey+7,1.5,0,Math.PI*2); ctx.fill();
+    } else {
+      const wf=Math.sin(e.phase*2)*6;
+      ctx.fillStyle="#ff8c00";
+      ctx.beginPath(); ctx.moveTo(ex+14,ey+16); ctx.lineTo(ex,ey+8+wf); ctx.lineTo(ex+6,ey+22); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(ex+14,ey+16); ctx.lineTo(ex+28,ey+8+wf); ctx.lineTo(ex+22,ey+22); ctx.closePath(); ctx.fill();
+      ctx.fillStyle="#ffb432"; ctx.beginPath(); ctx.arc(ex+14,ey+16,10,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle="#fff";
+      ctx.beginPath(); ctx.arc(ex+10,ey+13,3,0,Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(ex+18,ey+13,3,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle="#000";
+      ctx.beginPath(); ctx.arc(ex+11,ey+13,1.5,0,Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(ex+19,ey+13,1.5,0,Math.PI*2); ctx.fill();
+    }
+  }
+
+  const gx=GOAL_X-cameraX;
+  ctx.fillStyle="#966432"; ctx.fillRect(gx,GROUND-80,6,120);
+  ctx.fillStyle="#ff3232";
+  ctx.beginPath(); ctx.moveTo(gx+6,GROUND-80); ctx.lineTo(gx+40,GROUND-63); ctx.lineTo(gx+6,GROUND-46); ctx.fill();
+
+  // プレイヤー（マリオ風）
+  const sx=px-cameraX;
+  // 帽子
+  ctx.fillStyle="#d21e1e"; ctx.fillRect(sx+3,py,26,11);
+  ctx.fillStyle="#d21e1e"; ctx.fillRect(sx-1,py+9,34,5);
+  // 顔
+  ctx.fillStyle="#ffd2a0"; ctx.beginPath(); ctx.arc(sx+16,py+20,13,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle="#000";
+  ctx.beginPath(); ctx.arc(sx+11,py+17,2,0,Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(sx+21,py+17,2,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle="#784614"; ctx.fillRect(sx+8,py+22,16,6);  // ひげ
+  // 体
+  ctx.fillStyle="#d21e1e"; ctx.fillRect(sx+7, py+28,7,8);   // 左そで
+  ctx.fillStyle="#d21e1e"; ctx.fillRect(sx+18,py+28,7,8);   // 右そで
+  ctx.fillStyle="#2850c8"; ctx.fillRect(sx+4, py+30,24,10); // オーバーオール
+  // 靴
+  ctx.fillStyle="#50280a";
+  ctx.beginPath(); ctx.ellipse(sx+8, py+41,7,4,0,0,Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(sx+24,py+41,7,4,0,0,Math.PI*2); ctx.fill();
+
+  ctx.fillStyle="#fff"; ctx.font="bold 20px sans-serif";
+  ctx.fillText("スコア: "+score,10,32);
+
+  const overlay=(t1,t2,col)=>{
+    ctx.fillStyle="rgba(0,0,0,0.4)"; ctx.fillRect(0,120,W,110);
+    ctx.fillStyle=col; ctx.font="bold 28px sans-serif"; ctx.textAlign="center";
+    ctx.fillText(t1,W/2,165); ctx.font="18px sans-serif";
+    ctx.fillText(t2,W/2,200); ctx.textAlign="left";
+  };
+  if (state==="over")  overlay("やられた！",          "R またはタップ でリスタート","#ff4040");
+  if (state==="clear") overlay("ゴール！ おめでとう！","R またはタップ でリスタート","#ffdc32");
+}
+
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+reset(); loop();
+</script>
+</body>
+</html>
